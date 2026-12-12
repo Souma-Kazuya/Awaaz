@@ -85,6 +85,7 @@ def test_voice_roundtrip() -> int:
 def main() -> int:
     has_gemini = bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
     has_groq = bool(os.getenv("GROQ_API_KEY"))
+    stt_provider = os.getenv("STT_PROVIDER", "gemini").lower()
 
     if not has_gemini:
         print("GEMINI_API_KEY is not set. Set it in .env to run live pipeline tests.")
@@ -92,7 +93,7 @@ def main() -> int:
 
     failures = test_followup_and_injection()
 
-    if not has_groq:
+    if stt_provider == "groq" and not has_groq:
         print("GROQ_API_KEY is not set. Skipping STT voice round-trip benchmark.")
         return 1 if failures else 0
 

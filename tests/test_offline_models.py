@@ -124,6 +124,18 @@ class TestSTTOffline(unittest.TestCase):
         self.assertEqual(text, "Am I eligible for PM-Kisan?")
         mock_client.audio.transcriptions.create.assert_called_once()
 
+    @patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key"}, clear=False)
+    @patch("stt.genai.Client")
+    def test_gemini_stt_provider(self, mock_client_cls: MagicMock) -> None:
+        mock_client = mock_client_cls.return_value
+        ok_resp = MagicMock()
+        ok_resp.text = "पीएम-किसान योजना काय आहे?"
+        mock_client.models.generate_content.return_value = ok_resp
+        wav_2s = _make_wav_bytes(2.0)
+        text = stt.transcribe(wav_2s, language="mr", provider="gemini")
+        self.assertEqual(text, "पीएम-किसान योजना काय आहे?")
+        mock_client.models.generate_content.assert_called_once()
+
 
 class TestTTSOffline(unittest.TestCase):
     def test_empty_text_raises_tts_error(self) -> None:

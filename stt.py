@@ -1,18 +1,21 @@
-"""Speech-to-text transcription using Groq Whisper (swappable to OpenAI)."""
+"""Speech-to-text transcription using Groq Whisper, OpenAI Whisper, or Google Gemini."""
 
 import io
 import os
 import wave
 
 from dotenv import load_dotenv
+from google import genai
+from google.genai import types
 from groq import Groq
 from openai import OpenAI
 
 load_dotenv()
 
-STT_PROVIDER = os.getenv("STT_PROVIDER", "groq").lower()
+STT_PROVIDER = os.getenv("STT_PROVIDER", "gemini").lower()
 GROQ_MODEL = "whisper-large-v3"
 OPENAI_MODEL = "whisper-1"
+GEMINI_STT_MODEL = "gemini-2.5-flash"
 API_TIMEOUT_SECONDS = 15.0
 MAX_RETRIES = 1
 MIN_AUDIO_BYTES = 1000
@@ -94,6 +97,35 @@ def _transcribe_openai(audio_bytes: bytes, language: str) -> str:
     return result.strip() if isinstance(result, str) else (getattr(result, "text", "") or "").strip()
 
 
+def _transcribe_gemini(audio_bytes: bytes, language: str) -> str:
+    api_key = _get_secret("GEMINI_API_KEY") or _get_secret("GOOGLE_API_KEY")
+    if not api_key:
+        raise STTError("GEMINI_API_KEY is not configured. Add it to .env or Streamlit secrets.")
+
+    lang_map = {"mr": "Marathi", "hi": "Hindi", "en": "English"}
+    lang_name = lang_map.get(language, "English")
+    mime_type = "audio/wav" if audio_bytes[:4] == b"RIFF" else "audio/mp3"
+
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=int(API_TIMEOUT_SECONDS * 1000)),
+    )
+    prompt = (
+        f"Transcribe the spoken {lang_name} audio verbatim in {lang_name} script. "
+        "Return ONLY the exact transcription with no extra commentary. "
+        "If the audio is silent or unintelligible, return an empty string."
+    )
+    response = client.models.generate_content(
+        model=GEMINI_STT_MODEL,
+        contents=[
+            types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=200),
+    )
+    return (response.text or "").strip()
+
+
 def _validate_audio(audio_bytes: bytes, language: str) -> None:
     """Validate audio size and duration (<= 30s) in memory."""
     if not audio_bytes or len(audio_bytes) < MIN_AUDIO_BYTES:
@@ -125,7 +157,12 @@ def transcribe(
     _validate_audio(audio_bytes, language)
 
     active_provider = (provider or _get_secret("STT_PROVIDER") or STT_PROVIDER).lower()
-    transcribe_fn = _transcribe_openai if active_provider == "openai" else _transcribe_groq
+    providers = {
+        "gemini": _transcribe_gemini,
+        "groq": _transcribe_groq,
+        "openai": _transcribe_openai,
+    }
+    transcribe_fn = providers.get(active_provider, _transcribe_gemini)
 
     last_error: Exception | None = None
     for _attempt in range(MAX_RETRIES + 1):
