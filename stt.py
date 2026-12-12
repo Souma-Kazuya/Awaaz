@@ -65,7 +65,7 @@ def _transcribe_groq(audio_bytes: bytes, language: str) -> str:
 
     client = Groq(api_key=api_key, timeout=API_TIMEOUT_SECONDS)
     audio_file = io.BytesIO(audio_bytes)
-    audio_file.name = "audio.wav"
+    audio_file.name = "audio.wav" if audio_bytes[:4] == b"RIFF" else "audio.mp3"
 
     result = client.audio.transcriptions.create(
         file=audio_file,
@@ -83,7 +83,7 @@ def _transcribe_openai(audio_bytes: bytes, language: str) -> str:
 
     client = OpenAI(api_key=api_key, timeout=API_TIMEOUT_SECONDS)
     audio_file = io.BytesIO(audio_bytes)
-    audio_file.name = "audio.wav"
+    audio_file.name = "audio.wav" if audio_bytes[:4] == b"RIFF" else "audio.mp3"
 
     result = client.audio.transcriptions.create(
         file=audio_file,

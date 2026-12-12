@@ -1,11 +1,14 @@
 """Test script running 10 sample Marathi and Hindi questions through llm.answer.
 
 Includes 2 out-of-scope questions that the knowledge base cannot answer,
-to verify the assistant says it is not sure instead of guessing.
+to verify the assistant says it is not sure instead of guessing, and checks
+plain-text formatting, sentence count, and latency.
 """
 
 import os
+import re
 import sys
+import time
 
 from dotenv import load_dotenv
 
@@ -32,6 +35,11 @@ TEST_CASES = [
 ]
 
 
+def _count_sentences(text: str) -> int:
+    parts = [p.strip() for p in re.split(r"[.!?।]+", text) if p.strip()]
+    return len(parts)
+
+
 def main() -> int:
     kb = load_knowledge_base()
     print(f"Loaded knowledge base ({len(kb)} chars).\n")
@@ -42,16 +50,35 @@ def main() -> int:
         return 1
 
     failures = 0
+    timings: list[float] = []
+
     for idx, (lang, question, expect_grounded) in enumerate(TEST_CASES, start=1):
         tag = "GROUNDED" if expect_grounded else "OUT-OF-SCOPE"
         print(f"[{idx}/10] ({lang.upper()} | {tag}) Q: {question}")
+        start = time.perf_counter()
         try:
             reply = answer(question, language=lang)
-            print(f"A: {reply}\n")
+            elapsed = time.perf_counter() - start
+            timings.append(elapsed)
+
+            has_markdown = any(ch in reply for ch in ("*", "#", "`"))
+            sentences = _count_sentences(reply)
+            print(f"A ({elapsed:.2f}s, {sentences} sentences): {reply}")
+            if has_markdown:
+                print("WARNING: Response contained markdown characters.")
+                failures += 1
+            if sentences > 5:
+                print(f"WARNING: Response exceeded 5 sentences ({sentences}).")
+            print()
         except LLMError as exc:
-            print(f"ERROR: {exc}\n")
+            elapsed = time.perf_counter() - start
+            print(f"ERROR ({elapsed:.2f}s): {exc}\n")
             failures += 1
 
+    if timings:
+        avg_s = sum(timings) / len(timings)
+        max_s = max(timings)
+        print(f"Latency summary: avg={avg_s:.2f}s, max={max_s:.2f}s")
     print(f"Completed 10 questions with {failures} error(s).")
     return 1 if failures else 0
 
