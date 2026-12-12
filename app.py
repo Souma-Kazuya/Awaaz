@@ -1,11 +1,15 @@
 """Awaaz — Voice assistant for Indian government schemes in Marathi, Hindi, and English."""
 
 import hashlib
+import time
 import streamlit as st
 
-from llm import LLMError, answer
+from llm import MAX_QUESTION_CHARS, LLMError, answer
 from stt import STTError, transcribe
 from tts import TTSError, speak
+
+MAX_REQUESTS_PER_HOUR = 15
+RATE_LIMIT_WINDOW_SECONDS = 3600
 
 st.set_page_config(
     page_title="Awaaz — Government Scheme Voice Assistant",
@@ -36,6 +40,9 @@ UI_TEXT = {
         "transcribing": "तुमचा आवाज ऐकत आहे...",
         "clear_chat": "चर्चा साफ करा",
         "disclaimer": "टीप: ही माहिती केवळ मार्गदर्शनासाठी आहे; कृपया अधिकृत सरकारी वेबसाइटवर खात्री करा. (Information only; confirm on the official website.)",
+        "privacy_notice": "कृपया वैयक्तिक ओळखपत्र (आधार), फोन नंबर किंवा बँक तपशील शेअर करू नका. (Don't share personal IDs, phone numbers or bank details.)",
+        "rate_limit": "तुम्ही एका तासात १५ प्रश्नांची मर्यादा पूर्ण केली आहे. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा.",
+        "too_long": "कृपया तुमचा प्रश्न ५०० अक्षरांपेक्षा लहान ठेवा.",
     },
     "hi": {
         "title": "आवाज़ (Awaaz)",
@@ -53,6 +60,9 @@ UI_TEXT = {
         "transcribing": "आपकी आवाज़ सुनी जा रही है...",
         "clear_chat": "चैट साफ़ करें",
         "disclaimer": "सूचना: यह जानकारी केवल मार्गदर्शन के लिए है; कृपया आधिकारिक सरकारी वेबसाइट पर पुष्टि करें। (Information only; confirm on the official website.)",
+        "privacy_notice": "कृपया व्यक्तिगत पहचान पत्र (आधार), फ़ोन नंबर या बैंक विवरण साझा न करें। (Don't share personal IDs, phone numbers or bank details.)",
+        "rate_limit": "आपने एक घंटे में 15 सवालों की सीमा पूरी कर ली है। कृपया थोड़ी देर बाद फिर प्रयास करें।",
+        "too_long": "कृपया अपना सवाल 500 अक्षरों से कम रखें।",
     },
     "en": {
         "title": "Awaaz",
@@ -70,6 +80,9 @@ UI_TEXT = {
         "transcribing": "Listening to your audio...",
         "clear_chat": "Clear chat",
         "disclaimer": "Information only; confirm on the official website.",
+        "privacy_notice": "Don't share personal IDs, phone numbers or bank details.",
+        "rate_limit": "You have reached the limit of 15 questions per hour. Please try again later.",
+        "too_long": "Please keep your question under 500 characters.",
     },
 }
 
@@ -91,6 +104,22 @@ if "last_audio_hash" not in st.session_state:
     st.session_state.last_audio_hash = None
 if "pending_question" not in st.session_state:
     st.session_state.pending_question = None
+if "request_timestamps" not in st.session_state:
+    st.session_state.request_timestamps = []
+
+
+def _check_and_record_rate_limit() -> bool:
+    """Allow up to MAX_REQUESTS_PER_HOUR requests per session per hour."""
+    now = time.time()
+    recent = [
+        ts for ts in st.session_state.request_timestamps
+        if now - ts < RATE_LIMIT_WINDOW_SECONDS
+    ]
+    st.session_state.request_timestamps = recent
+    if len(recent) >= MAX_REQUESTS_PER_HOUR:
+        return False
+    st.session_state.request_timestamps.append(now)
+    return True
 
 # Sidebar: language selection, covered schemes, clear chat
 with st.sidebar:
@@ -110,10 +139,11 @@ with st.sidebar:
     for scheme in SCHEMES_LIST:
         st.caption(f"• {scheme}")
 
-# Header & Disclaimer
+# Header, Disclaimer & Privacy Notice
 st.title(f"🎙️ {t['title']}")
 st.write(t["subtitle"])
 st.info(t["disclaimer"])
+st.caption(f"🔒 {t['privacy_notice']}")
 
 # Example question buttons
 st.caption(t["examples_header"])
@@ -138,22 +168,37 @@ question_to_process: str | None = None
 transcript_shown = False
 
 if st.session_state.pending_question:
-    question_to_process = st.session_state.pending_question
+    if _check_and_record_rate_limit():
+        question_to_process = st.session_state.pending_question
+    else:
+        st.warning(t["rate_limit"])
     st.session_state.pending_question = None
 elif text_value:
-    question_to_process = text_value.strip()
+    trimmed = text_value.strip()
+    if len(trimmed) > MAX_QUESTION_CHARS:
+        st.warning(t["too_long"])
+    elif not _check_and_record_rate_limit():
+        st.warning(t["rate_limit"])
+    else:
+        question_to_process = trimmed
 elif audio_value is not None:
     audio_bytes = audio_value.getvalue()
     audio_hash = hashlib.md5(audio_bytes).hexdigest()
     if audio_hash != st.session_state.last_audio_hash:
         st.session_state.last_audio_hash = audio_hash
-        with st.spinner(t["transcribing"]):
-            try:
-                transcript = transcribe(audio_bytes, language=lang_code)
-                question_to_process = transcript
-                transcript_shown = True
-            except STTError as exc:
-                st.warning(str(exc))
+        if not _check_and_record_rate_limit():
+            st.warning(t["rate_limit"])
+        else:
+            with st.spinner(t["transcribing"]):
+                try:
+                    transcript = transcribe(audio_bytes, language=lang_code)
+                    if len(transcript) > MAX_QUESTION_CHARS:
+                        st.warning(t["too_long"])
+                    else:
+                        question_to_process = transcript
+                        transcript_shown = True
+                except STTError as exc:
+                    st.warning(str(exc))
 
 if question_to_process:
     # Show user message (and transcript indicator if from voice)
